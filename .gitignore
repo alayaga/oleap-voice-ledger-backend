@@ -1,0 +1,46 @@
+# Dependencies
+node_modules/
+
+# Environment and local secrets
+.env
+.env.*
+!.env.example
+
+# Runtime uploads
+uploads/audio/*
+!uploads/audio/.gitkeep
+
+# SQLite / runtime data
+data/*.json
+data/*.sqlite
+data/*.sqlite-*
+data/*.db
+data/*.db-*
+!data/.gitkeep
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Build / coverage output
+dist/
+build/
+coverage/
+.nyc_output/
+
+# Cache / temp files
+.cache/
+tmp/
+temp/
+
+# Editor / OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
