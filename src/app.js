@@ -13,6 +13,7 @@ import { asrRoutes } from './routes/asr.js'
 import { qiniuRoutes } from './routes/qiniu.js'
 import { pickRoutes } from './routes/pick.js'
 import { recordRoutes } from './routes/records.js'
+import { cateringRoutes } from './routes/catering.js'
 
 export async function buildApp(options = {}) {
   await fs.mkdir(config.uploadDir, { recursive: true })
@@ -49,6 +50,7 @@ export async function buildApp(options = {}) {
   await app.register(qiniuRoutes, { prefix: '/api/qiniu' })
   await app.register(pickRoutes, { prefix: '/api/pick' })
   await app.register(recordRoutes, { prefix: '/api/records' })
+  await app.register(cateringRoutes, { prefix: '/api/catering' })
 
   app.setNotFoundHandler(async (request, reply) => {
     return reply.code(404).send({

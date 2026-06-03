@@ -379,6 +379,17 @@ function migrate(database) {
       FOREIGN KEY (task_id) REFERENCES pick_tasks(id)
     );
 
+    CREATE TABLE IF NOT EXISTS catering_orders (
+      id TEXT PRIMARY KEY,
+      table_info TEXT NOT NULL DEFAULT '',
+      items_json TEXT NOT NULL DEFAULT '[]',
+      transcript_text TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at TEXT NOT NULL,
+      updated_at TEXT,
+      completed_at TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL,
