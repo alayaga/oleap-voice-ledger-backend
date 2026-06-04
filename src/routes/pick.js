@@ -138,9 +138,15 @@ export async function pickRoutes(app) {
   })
 
   app.post('/tasks/reset', async (request) => {
+    const pickResult = resetPickTasks(pickerIdFrom(request))
+    let cateringResult = { deleted: 0 }
+    try {
+      const { resetCateringOrders } = await import('../storage/catering-store.js')
+      cateringResult = resetCateringOrders()
+    } catch {}
     return {
       ok: true,
-      data: resetPickTasks(pickerIdFrom(request))
+      data: { pickTasks: pickResult, cateringOrders: cateringResult }
     }
   })
 

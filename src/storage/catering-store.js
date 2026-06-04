@@ -139,3 +139,10 @@ export function updateCateringOrderStatus(id, status) {
   const row = getDb().prepare('SELECT * FROM catering_orders WHERE id = ?').get(id)
   return row ? mapOrder(row) : null
 }
+
+export function resetCateringOrders() {
+  const db = getDb()
+  const count = db.prepare('SELECT COUNT(*) AS c FROM catering_orders').get().c
+  db.prepare('DELETE FROM catering_orders').run()
+  return { deleted: count }
+}
