@@ -405,6 +405,11 @@ function migrate(database) {
 
   ensureColumn(database, 'ai_drafts', 'warnings_json', "TEXT NOT NULL DEFAULT '[]'")
   ensureColumn(database, 'ai_drafts', 'model', 'TEXT')
+  ensureColumn(database, 'catering_orders', 'picker_id', "TEXT NOT NULL DEFAULT 'picker_001'")
+
+  database.exec(`
+    CREATE INDEX IF NOT EXISTS idx_catering_orders_picker_id ON catering_orders(picker_id);
+  `)
   ensureColumn(database, 'ai_drafts', 'prompt_version', 'TEXT')
   ensureColumn(database, 'ai_drafts', 'raw_response_json', 'TEXT')
   ensureColumn(database, 'ai_drafts', 'validation_errors_json', 'TEXT')

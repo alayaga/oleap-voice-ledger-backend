@@ -1,6 +1,6 @@
 import { config } from '../config.js'
 import { DEFAULT_PICKER } from '../database.js'
-import { createQwenPickDraft } from '../services/qwen-pick-draft.js'
+import { createQwenPickDraft, createQwenPickDrafts } from '../services/qwen-pick-draft.js'
 import {
   confirmAiDraft,
   createAiDraft,
@@ -16,13 +16,15 @@ import {
   listExceptionReviews,
   listInventoryLocations,
   listPickTasks,
+  listPendingDrafts,
   listSkuItems,
   rejectAiDraft,
   reviewPickTask,
   upsertInventoryLocation,
   upsertSkuItem,
   updatePickTaskManual,
-  resetPickTasks
+  resetPickTasks,
+  ensureSeedData
 } from '../storage/pick-store.js'
 
 function pickerIdFrom(request) {
@@ -72,9 +74,11 @@ function parseVoiceIntentText(text, stage = '') {
 
 export async function pickRoutes(app) {
   app.get('/tasks', async (request) => {
+    const pid = pickerIdFrom(request)
+    ensureSeedData(pid)
     return {
       ok: true,
-      data: listPickTasks(pickerIdFrom(request), {
+      data: listPickTasks(pid, {
         status: request.query?.status,
         batchNo: request.query?.batchNo,
         priority: request.query?.priority,
@@ -113,9 +117,11 @@ export async function pickRoutes(app) {
   })
 
   app.get('/summary', async (request) => {
+    const pid = pickerIdFrom(request)
+    ensureSeedData(pid)
     return {
       ok: true,
-      data: getPickSummary(pickerIdFrom(request))
+      data: getPickSummary(pid)
     }
   })
 
@@ -138,16 +144,40 @@ export async function pickRoutes(app) {
   })
 
   app.post('/tasks/reset', async (request) => {
-    const pickResult = resetPickTasks(pickerIdFrom(request))
+    const pid = pickerIdFrom(request)
+    const pickResult = resetPickTasks(pid)
     let cateringResult = { deleted: 0 }
     try {
       const { resetCateringOrders } = await import('../storage/catering-store.js')
-      cateringResult = resetCateringOrders()
+      cateringResult = resetCateringOrders(pid)
     } catch {}
     return {
       ok: true,
       data: { pickTasks: pickResult, cateringOrders: cateringResult }
     }
+  })
+
+  // Global reset — wipe all data for all users
+  app.post('/admin/reset-all', async (request, reply) => {
+    const body = request.body || {}
+    if (body.password !== 'lym666') {
+      return reply.code(403).send({ ok: false, error: 'forbidden', message: '密码错误' })
+    }
+
+    const db = await import('../database.js').then(m => m.getDb())
+    const tables = [
+      'task_audit_logs', 'exception_reviews', 'ai_drafts', 'voice_records',
+      'pick_tasks', 'pick_batches', 'sku_items', 'inventory_locations',
+      'catering_orders', 'pickers', 'app_settings'
+    ]
+    const counts = {}
+    for (const table of tables) {
+      try {
+        counts[table] = db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get().c
+        db.prepare(`DELETE FROM ${table}`).run()
+      } catch {}
+    }
+    return { ok: true, data: { message: '所有数据已重置，用户重新登录将自动初始化', counts } }
   })
 
   app.get('/audit-logs', async (request) => {
@@ -346,6 +376,48 @@ export async function pickRoutes(app) {
     return {
       ok: true,
       data: draft
+    }
+  })
+
+  // List pending drafts (for restoring stashed state)
+  app.get('/ai-drafts/pending', async (request) => {
+    const pid = pickerIdFrom(request)
+    const drafts = listPendingDrafts(pid)
+    return { ok: true, data: drafts }
+  })
+
+  // Multi-draft: one recording → multiple drafts
+  app.post('/ai-drafts/batch', async (request, reply) => {
+    const body = request.body || {}
+    const pickerId = pickerIdFrom(request)
+    let voiceRecordId = `${body.voiceRecordId || ''}`.trim() || null
+    let transcriptText = `${body.transcriptText || ''}`.trim()
+
+    if (voiceRecordId) {
+      const voiceRecord = getVoiceRecord(voiceRecordId)
+      if (!voiceRecord) {
+        return badRequest(reply, 'voice_record_not_found', 'voiceRecordId does not exist')
+      }
+      transcriptText = transcriptText || voiceRecord.transcriptText
+    }
+
+    if (!transcriptText) {
+      return badRequest(reply, 'transcript_text_required', 'transcriptText or voiceRecordId is required')
+    }
+
+    if (!voiceRecordId) {
+      voiceRecordId = createVoiceRecord({ pickerId, transcriptText }).id
+    }
+
+    const tasks = listPickTasks(pickerId)
+    const draftInputs = await createQwenPickDrafts({ transcriptText, tasks })
+    const drafts = draftInputs.map((input) =>
+      createAiDraft({ ...input, pickerId, voiceRecordId })
+    )
+
+    return {
+      ok: true,
+      data: { drafts, transcriptText, voiceRecordId }
     }
   })
 

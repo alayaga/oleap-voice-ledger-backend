@@ -6,6 +6,7 @@ const VALID_STATUSES = new Set(['active', 'completed', 'cancelled'])
 function mapOrder(row) {
   return {
     id: row.id,
+    pickerId: row.picker_id || '',
     tableInfo: row.table_info || '',
     items: parseItems(row.items_json),
     transcriptText: row.transcript_text || '',
@@ -46,8 +47,10 @@ function normalizeItems(items) {
 export function createCateringOrder(input = {}) {
   const now = new Date().toISOString()
   const items = normalizeItems(input.items)
+  const pickerId = input.pickerId || 'picker_001'
   const order = {
     id: input.id || randomUUID(),
+    pickerId,
     tableInfo: (input.tableInfo || '').trim(),
     items,
     transcriptText: input.transcriptText || '',
@@ -58,20 +61,20 @@ export function createCateringOrder(input = {}) {
 
   getDb()
     .prepare(
-      `INSERT INTO catering_orders (id, table_info, items_json, transcript_text, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO catering_orders (id, picker_id, table_info, items_json, transcript_text, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(order.id, order.tableInfo, JSON.stringify(items), order.transcriptText, order.status, now)
+    .run(order.id, pickerId, order.tableInfo, JSON.stringify(items), order.transcriptText, order.status, now)
 
   return order
 }
 
-export function listCateringOrders(statusFilter) {
-  let query = 'SELECT * FROM catering_orders'
-  const params = []
+export function listCateringOrders(pickerId = 'picker_001', statusFilter) {
+  let query = 'SELECT * FROM catering_orders WHERE picker_id = ?'
+  const params = [pickerId]
 
   if (statusFilter && VALID_STATUSES.has(statusFilter)) {
-    query += ' WHERE status = ?'
+    query += ' AND status = ?'
     params.push(statusFilter)
   }
 
@@ -83,12 +86,12 @@ export function listCateringOrders(statusFilter) {
     .map(mapOrder)
 }
 
-export function getCateringSummary() {
+export function getCateringSummary(pickerId = 'picker_001') {
   const db = getDb()
   const today = new Date().toISOString().slice(0, 10)
   const all = db
-    .prepare("SELECT status FROM catering_orders WHERE created_at >= ? || ''")
-    .all(today)
+    .prepare("SELECT status FROM catering_orders WHERE picker_id = ? AND created_at >= ? || ''")
+    .all(pickerId, today)
     .map((r) => r.status)
 
   const active = all.filter((s) => s === 'active').length
@@ -101,7 +104,7 @@ export function getCateringSummary() {
   }
 }
 
-export function updateCateringOrderItems(id, items) {
+export function updateCateringOrderItems(id, items, pickerId = 'picker_001') {
   const normalized = normalizeItems(items)
   const allDone = normalized.length > 0 && normalized.every((item) => item.picked >= item.quantity)
   const now = new Date().toISOString()
@@ -111,17 +114,17 @@ export function updateCateringOrderItems(id, items) {
   const result = getDb()
     .prepare(
       `UPDATE catering_orders SET items_json = ?, status = ?, completed_at = ?, updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND picker_id = ?`,
     )
-    .run(JSON.stringify(normalized), status, completedAt, now, id)
+    .run(JSON.stringify(normalized), status, completedAt, now, id, pickerId)
 
   if (result.changes === 0) return null
 
-  const row = getDb().prepare('SELECT * FROM catering_orders WHERE id = ?').get(id)
+  const row = getDb().prepare('SELECT * FROM catering_orders WHERE id = ? AND picker_id = ?').get(id, pickerId)
   return row ? mapOrder(row) : null
 }
 
-export function updateCateringOrderStatus(id, status) {
+export function updateCateringOrderStatus(id, status, pickerId = 'picker_001') {
   if (!VALID_STATUSES.has(status)) return null
 
   const now = new Date().toISOString()
@@ -130,19 +133,19 @@ export function updateCateringOrderStatus(id, status) {
   const result = getDb()
     .prepare(
       `UPDATE catering_orders SET status = ?, completed_at = ?, updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND picker_id = ?`,
     )
-    .run(status, completedAt, now, id)
+    .run(status, completedAt, now, id, pickerId)
 
   if (result.changes === 0) return null
 
-  const row = getDb().prepare('SELECT * FROM catering_orders WHERE id = ?').get(id)
+  const row = getDb().prepare('SELECT * FROM catering_orders WHERE id = ? AND picker_id = ?').get(id, pickerId)
   return row ? mapOrder(row) : null
 }
 
-export function resetCateringOrders() {
+export function resetCateringOrders(pickerId = 'picker_001') {
   const db = getDb()
-  const count = db.prepare('SELECT COUNT(*) AS c FROM catering_orders').get().c
-  db.prepare('DELETE FROM catering_orders').run()
+  const count = db.prepare('SELECT COUNT(*) AS c FROM catering_orders WHERE picker_id = ?').get(pickerId).c
+  db.prepare('DELETE FROM catering_orders WHERE picker_id = ?').run(pickerId)
   return { deleted: count }
 }

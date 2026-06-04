@@ -61,34 +61,44 @@ function systemPrompt() {
 function userPrompt({ transcriptText, tasks }) {
   return [
     '请根据下面的转写文本和当前任务列表，返回一个严格 JSON 对象。',
+    '重要：转写文本中可能包含多个任务的完成情况，请全部识别出来。',
     '',
-    'JSON schema 形状如下：',
+    'JSON schema 形状如下（drafts 是数组，每个元素对应一个被提及的任务）：',
     JSON.stringify({
-      intent: 'complete_task | partial_complete | exception_report | correction | unknown',
-      matchedTaskId: 'string | null',
-      confidence: 0.91,
-      extracted: {
-        taskNo: 'string | null',
-        shelfCode: 'string | null',
-        shelfLevel: 'string | null',
-        boxNo: 'string | null',
-        skuName: 'string | null',
-        pickedQty: 'number | null',
-        exceptionType: 'shortage | location_mismatch | damaged | not_found | quantity_mismatch | other | null',
-        status: 'pending | in_progress | completed | exception | null',
-        remark: 'string'
-      },
-      proposedUpdate: {
-        pickedQty: 'number | null',
-        status: 'pending | in_progress | completed | exception | null',
-        exceptionType: 'shortage | location_mismatch | damaged | not_found | quantity_mismatch | other | null',
-        remark: 'string'
-      },
-      warnings: ['string'],
-      needsHumanConfirm: true,
-      needsSupervisorReview: false,
-      confirmText: '给分拣员看的简短确认文案'
+      drafts: [
+        {
+          intent: 'complete_task | partial_complete | exception_report | correction | unknown',
+          matchedTaskId: 'string | null',
+          confidence: 0.91,
+          extracted: {
+            taskNo: 'string | null',
+            shelfCode: 'string | null',
+            shelfLevel: 'string | null',
+            boxNo: 'string | null',
+            skuName: 'string | null',
+            pickedQty: 'number | null',
+            exceptionType: 'shortage | location_mismatch | damaged | not_found | quantity_mismatch | other | null',
+            status: 'pending | in_progress | completed | exception | null',
+            remark: 'string'
+          },
+          proposedUpdate: {
+            pickedQty: 'number | null',
+            status: 'pending | in_progress | completed | exception | null',
+            exceptionType: 'shortage | location_mismatch | damaged | not_found | quantity_mismatch | other | null',
+            remark: 'string'
+          },
+          warnings: ['string'],
+          needsHumanConfirm: true,
+          needsSupervisorReview: false,
+          confirmText: '给分拣员看的简短确认文案'
+        }
+      ]
     }, null, 2),
+    '',
+    '注意：',
+    '- 如果文本提到多个任务，drafts 数组应包含多个元素。',
+    '- 如果文本只提到一个任务，drafts 数组只有一个元素。',
+    '- 无法匹配任何任务时，drafts 数组可以为空 []。',
     '',
     '语音转写 transcriptText：',
     transcriptText,
@@ -266,4 +276,62 @@ export async function createQwenPickDraft({ transcriptText, tasks }) {
   const draft = normalizeDraft(rawDraft, { transcriptText: text, tasks })
   if (data._provider) draft.model = data._provider === 'deepseek' ? config.deepseekModel : draft.model
   return draft
+}
+
+export async function createQwenPickDrafts({ transcriptText, tasks }) {
+  const text = `${transcriptText || ''}`.trim()
+  if (!text) {
+    throw createHttpError(400, 'transcript_text_required', 'transcriptText is required')
+  }
+
+  if (config.qwenPickMock) {
+    const fallback = createPickDraftFromTranscript(text, tasks)
+    return [{
+      ...fallback,
+      model: 'local-rule-fallback',
+      promptVersion: PROMPT_VERSION,
+      rawResponse: fallback,
+      validationErrors: [],
+    }]
+  }
+
+  if (!config.qwenApiKey && !config.deepseekApiKey) {
+    const fallback = createPickDraftFromTranscript(text, tasks)
+    return [{
+      ...fallback,
+      model: 'local-rule-fallback',
+      promptVersion: PROMPT_VERSION,
+      rawResponse: fallback,
+      validationErrors: [],
+    }]
+  }
+
+  const data = await callAiWithFallback(
+    buildChatRequest(
+      systemPrompt(),
+      userPrompt({ transcriptText: text, tasks }),
+      0.1,
+      { response_format: { type: 'json_object' } },
+    ),
+  )
+
+  const content = extractTextFromResponse(data)
+  const parsed = parseAssistantJson(content)
+  const provider = data._provider || 'qwen'
+  const modelName = provider === 'deepseek' ? config.deepseekModel : config.qwenPickModel
+
+  // Support both single-draft (backward compat) and multi-draft
+  let rawDrafts = []
+  if (Array.isArray(parsed.drafts)) {
+    rawDrafts = parsed.drafts
+  } else if (parsed.matchedTaskId || parsed.intent) {
+    // Old single-draft format
+    rawDrafts = [parsed]
+  }
+
+  return rawDrafts.map((raw) => {
+    const draft = normalizeDraft(raw, { transcriptText: text, tasks })
+    draft.model = modelName
+    return draft
+  })
 }

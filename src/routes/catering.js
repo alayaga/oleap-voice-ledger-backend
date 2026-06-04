@@ -115,6 +115,7 @@ export async function cateringRoutes(app) {
   app.post('/orders', async (request, reply) => {
     const body = request.body || {}
     const transcriptText = (body.transcript_text || '').trim()
+    const pickerId = body.pickerId || request.query?.pickerId || 'picker_001'
 
     if (!transcriptText) {
       return reply.code(400).send({ ok: false, error: 'bad_request', message: 'transcript_text is required' })
@@ -134,6 +135,7 @@ export async function cateringRoutes(app) {
     }
 
     const order = createCateringOrder({
+      pickerId,
       tableInfo: extracted.tableInfo,
       items: extracted.items,
       transcriptText,
@@ -146,6 +148,7 @@ export async function cateringRoutes(app) {
   app.post('/process', async (request, reply) => {
     const body = request.body || {}
     const transcriptText = (body.transcript_text || '').trim()
+    const pickerId = body.pickerId || request.query?.pickerId || 'picker_001'
 
     if (!transcriptText) {
       return reply.code(400).send({ ok: false, error: 'bad_request', message: 'transcript_text is required' })
@@ -164,7 +167,7 @@ export async function cateringRoutes(app) {
 
     // Execute operations
     if (parsed.operations && parsed.operations.length > 0) {
-      const activeOrders = listCateringOrders('active')
+      const activeOrders = listCateringOrders(pickerId, 'active')
       for (const op of parsed.operations) {
         const idx = Number(op.orderIndex) - 1
         if (idx < 0 || idx >= activeOrders.length) continue
@@ -173,12 +176,12 @@ export async function cateringRoutes(app) {
 
         switch (op.type) {
           case 'complete_order': {
-            const updated = updateCateringOrderStatus(order.id, 'completed')
+            const updated = updateCateringOrderStatus(order.id, 'completed', pickerId)
             if (updated) results.completed.push({ order: updated, type: 'complete_order' })
             break
           }
           case 'cancel_order': {
-            const cancelled = updateCateringOrderStatus(order.id, 'cancelled')
+            const cancelled = updateCateringOrderStatus(order.id, 'cancelled', pickerId)
             if (cancelled) results.completed.push({ order: cancelled, type: 'cancel_order' })
             break
           }
@@ -187,7 +190,6 @@ export async function cateringRoutes(app) {
           case 'undo_item': {
             const itemName = (op.itemName || '').trim()
             if (!itemName) break
-            // Find item by name (fuzzy — first item whose name contains or is contained by the spoken name)
             let foundIdx = items.findIndex((it) => it.name === itemName)
             if (foundIdx < 0) {
               foundIdx = items.findIndex((it) => it.name.includes(itemName) || itemName.includes(it.name))
@@ -205,7 +207,6 @@ export async function cateringRoutes(app) {
                 item.quantity = 0
               }
             } else if (op.type === 'undo_item') {
-              // Simple undo: if removed, restore; else decrement picked
               if (item.removed) {
                 item.removed = false
                 item.quantity = 1
@@ -216,12 +217,11 @@ export async function cateringRoutes(app) {
                 item.quantity += 1
               }
             }
-            // Save updated items
             const activeOnly = items.filter((it) => !it.removed)
             if (activeOnly.length === 0) {
-              updateCateringOrderStatus(order.id, 'cancelled')
+              updateCateringOrderStatus(order.id, 'cancelled', pickerId)
             } else {
-              updateCateringOrderItems(order.id, activeOnly)
+              updateCateringOrderItems(order.id, activeOnly, pickerId)
             }
             results.itemOps.push({ orderId: order.id, itemIndex: foundIdx, type: op.type })
             break
@@ -233,6 +233,7 @@ export async function cateringRoutes(app) {
     // Create new orders
     if (parsed.newItems && parsed.newItems.length > 0) {
       results.created = createCateringOrder({
+        pickerId,
         tableInfo: parsed.tableInfo || '',
         items: parsed.newItems,
         transcriptText,
@@ -244,24 +245,26 @@ export async function cateringRoutes(app) {
 
   // List orders
   app.get('/orders', async (request) => {
-    const { status } = request.query || {}
-    const orders = listCateringOrders(status || '')
+    const { status, pickerId } = request.query || {}
+    const orders = listCateringOrders(pickerId || 'picker_001', status || '')
     return { ok: true, data: orders }
   })
 
   // Summary
-  app.get('/orders/summary', async () => {
-    const summary = getCateringSummary()
+  app.get('/orders/summary', async (request) => {
+    const { pickerId } = request.query || {}
+    const summary = getCateringSummary(pickerId || 'picker_001')
     return { ok: true, data: summary }
   })
 
   // Update order status
   app.patch('/orders/:id', async (request, reply) => {
     const { id } = request.params
-    const { status, items } = request.body || {}
+    const { status, items, pickerId } = request.body || {}
+    const pid = pickerId || request.query?.pickerId || 'picker_001'
 
     if (items) {
-      const order = updateCateringOrderItems(id, items)
+      const order = updateCateringOrderItems(id, items, pid)
       if (!order) {
         return reply.code(404).send({ ok: false, error: 'not_found', message: 'order not found' })
       }
@@ -272,7 +275,7 @@ export async function cateringRoutes(app) {
       return reply.code(400).send({ ok: false, error: 'bad_request', message: 'status or items is required' })
     }
 
-    const order = updateCateringOrderStatus(id, status)
+    const order = updateCateringOrderStatus(id, status, pid)
     if (!order) {
       return reply.code(404).send({ ok: false, error: 'not_found', message: 'order not found' })
     }

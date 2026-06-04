@@ -151,7 +151,14 @@ function ensurePicker(pickerId = DEFAULT_PICKER.id) {
   getDb().prepare(`
     INSERT OR IGNORE INTO pickers (id, name, employee_no, role, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?)
-  `).run(pickerId, pickerId === DEFAULT_PICKER.id ? DEFAULT_PICKER.name : pickerId, '', 'picker', now, now)
+  `).run(pickerId, pickerId, '', 'picker', now, now)
+}
+
+export function ensureSeedData(pickerId = DEFAULT_PICKER.id) {
+  const count = getDb().prepare('SELECT COUNT(*) AS c FROM pick_tasks WHERE picker_id = ?').get(pickerId).c
+  if (count === 0) {
+    resetPickTasks(pickerId)
+  }
 }
 
 export function listPickTasks(pickerId = DEFAULT_PICKER.id, filters = {}) {
@@ -245,7 +252,7 @@ export function resetPickTasks(pickerId = DEFAULT_PICKER.id) {
 
     for (const task of DEFAULT_PICK_TASKS) {
       insertTask.run(
-        task.id,
+        `${task.id}_${pickerId}`,
         task.taskNo,
         pickerId,
         task.batchNo,
@@ -516,6 +523,13 @@ export function createAiDraft(input = {}) {
 export function getAiDraft(id) {
   const row = getDb().prepare('SELECT * FROM ai_drafts WHERE id = ?').get(id)
   return row ? mapDraft(row) : null
+}
+
+export function listPendingDrafts(pickerId = DEFAULT_PICKER.id) {
+  return getDb()
+    .prepare(`SELECT * FROM ai_drafts WHERE picker_id = ? AND status = 'pending_confirm' ORDER BY created_at DESC`)
+    .all(pickerId)
+    .map(mapDraft)
 }
 
 export function listAuditLogs(pickerId = DEFAULT_PICKER.id) {
