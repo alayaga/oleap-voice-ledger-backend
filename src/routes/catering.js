@@ -1,4 +1,4 @@
-import { config } from '../config.js'
+import { callAiWithFallback, buildChatRequest, extractTextFromResponse, parseJsonFromText } from '../services/ai-fallback.js'
 import { createCateringOrder, listCateringOrders, getCateringSummary, updateCateringOrderStatus, updateCateringOrderItems } from '../storage/catering-store.js'
 
 function parseItemsForOrder(order) {
@@ -21,11 +21,6 @@ function createHttpError(statusCode, code, message) {
 }
 
 async function callAiExtract(transcriptText) {
-  const apiKey = config.qwenApiKey
-  if (!apiKey) {
-    throw createHttpError(503, 'not_configured', 'QWEN_API_KEY not set')
-  }
-
   const systemPrompt = [
     '你是一个餐饮点餐语音助手，负责从摊主/食堂阿姨的口述文本中提取订单信息。',
     '你必须返回严格 JSON，不要输出 Markdown，不要输出解释文字。',
@@ -51,47 +46,11 @@ async function callAiExtract(transcriptText) {
     '}',
   ].join('\n')
 
-  const resp = await fetch(config.qwenPickUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: config.qwenPickModel,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: transcriptText },
-      ],
-      temperature: 0.1,
-    }),
-  })
-
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => '')
-    throw createHttpError(502, 'ai_error', `Qwen API returned ${resp.status}: ${errText.slice(0, 200)}`)
-  }
-
-  const data = await resp.json()
-  const content = data?.choices?.[0]?.message?.content || ''
-
-  // Try to extract JSON from response
-  let extracted
-  try {
-    extracted = JSON.parse(content)
-  } catch {
-    // Try to find JSON block
-    const match = content.match(/\{[\s\S]*\}/)
-    if (match) {
-      try {
-        extracted = JSON.parse(match[0])
-      } catch {
-        extracted = { tableInfo: '', items: [] }
-      }
-    } else {
-      extracted = { tableInfo: '', items: [] }
-    }
-  }
+  const data = await callAiWithFallback(
+    buildChatRequest(systemPrompt, transcriptText, 0.1),
+  )
+  const content = extractTextFromResponse(data)
+  const extracted = parseJsonFromText(content)
 
   return {
     tableInfo: extracted.tableInfo || '',
@@ -104,11 +63,6 @@ async function callAiExtract(transcriptText) {
 }
 
 async function callAiProcess(transcriptText) {
-  const apiKey = config.qwenApiKey
-  if (!apiKey) {
-    throw createHttpError(503, 'not_configured', 'QWEN_API_KEY not set')
-  }
-
   const systemPrompt = [
     '你是一个餐饮点餐语音助手。用户可能同时对已有订单进行操作或新增菜品。你必须返回严格 JSON。',
     '',
@@ -139,35 +93,11 @@ async function callAiProcess(transcriptText) {
     '}',
   ].join('\n')
 
-  const resp = await fetch(config.qwenPickUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: config.qwenPickModel,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: transcriptText },
-      ],
-      temperature: 0.1,
-    }),
-  })
-
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => '')
-    throw createHttpError(502, 'ai_error', `Qwen API returned ${resp.status}: ${errText.slice(0, 200)}`)
-  }
-
-  const data = await resp.json()
-  const content = data?.choices?.[0]?.message?.content || ''
-
-  let parsed
-  try { parsed = JSON.parse(content) } catch {
-    const match = content.match(/\{[\s\S]*\}/)
-    parsed = match ? (JSON.parse(match[0]) || {}) : {}
-  }
+  const data = await callAiWithFallback(
+    buildChatRequest(systemPrompt, transcriptText, 0.1),
+  )
+  const content = extractTextFromResponse(data)
+  const parsed = parseJsonFromText(content)
 
   return {
     operations: Array.isArray(parsed.operations) ? parsed.operations : [],

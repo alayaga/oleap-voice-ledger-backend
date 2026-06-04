@@ -1,5 +1,6 @@
 import { config } from '../config.js'
 import { createPickDraftFromTranscript } from './pick-workflow.js'
+import { callAiWithFallback, buildChatRequest, extractTextFromResponse } from './ai-fallback.js'
 
 const VALID_STATUSES = new Set(['pending', 'in_progress', 'completed', 'exception'])
 const VALID_INTENTS = new Set(['complete_task', 'partial_complete', 'exception_report', 'correction', 'unknown'])
@@ -229,54 +230,40 @@ export async function createQwenPickDraft({ transcriptText, tasks }) {
     throw createHttpError(400, 'transcript_text_required', 'transcriptText is required')
   }
 
-  if (config.qwenPickMock || !config.qwenApiKey) {
+  if (config.qwenPickMock) {
     const fallback = createPickDraftFromTranscript(text, tasks)
     return {
       ...fallback,
       model: 'local-rule-fallback',
       promptVersion: PROMPT_VERSION,
       rawResponse: fallback,
-      validationErrors: []
+      validationErrors: [],
     }
   }
 
-  const response = await fetch(config.qwenPickUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.qwenApiKey}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      model: config.qwenPickModel,
-      messages: [
-        {
-          role: 'system',
-          content: systemPrompt()
-        },
-        {
-          role: 'user',
-          content: userPrompt({ transcriptText: text, tasks })
-        }
-      ],
-      stream: false,
-      temperature: 0.1,
-      response_format: {
-        type: 'json_object'
-      }
-    })
-  })
-
-  const { body, rawText } = await readResponseBody(response)
-  if (!response.ok) {
-    throw createHttpError(
-      response.status,
-      'qwen_pick_http_error',
-      body?.message || body?.error?.message || `Qwen pick draft request failed with HTTP ${response.status}`,
-      { body, rawText }
-    )
+  if (!config.qwenApiKey && !config.deepseekApiKey) {
+    const fallback = createPickDraftFromTranscript(text, tasks)
+    return {
+      ...fallback,
+      model: 'local-rule-fallback',
+      promptVersion: PROMPT_VERSION,
+      rawResponse: fallback,
+      validationErrors: [],
+    }
   }
 
-  const content = body?.choices?.[0]?.message?.content
+  const data = await callAiWithFallback(
+    buildChatRequest(
+      systemPrompt(),
+      userPrompt({ transcriptText: text, tasks }),
+      0.1,
+      { response_format: { type: 'json_object' } },  // Qwen only; DeepSeek ignores extra fields
+    ),
+  )
+
+  const content = extractTextFromResponse(data)
   const rawDraft = parseAssistantJson(content)
-  return normalizeDraft(rawDraft, { transcriptText: text, tasks })
+  const draft = normalizeDraft(rawDraft, { transcriptText: text, tasks })
+  if (data._provider) draft.model = data._provider === 'deepseek' ? config.deepseekModel : draft.model
+  return draft
 }
